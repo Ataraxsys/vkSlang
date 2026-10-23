@@ -5,6 +5,7 @@
 //! resolution while it runs, then save the result.
 
 mod detect;
+mod field;
 mod i18n;
 mod image;
 mod plan;
@@ -713,9 +714,9 @@ impl App {
                     }
                 }
                 SourceSize::Fixed { .. } => {
-                    let mut edited = ui.add(egui::DragValue::new(&mut edit.width).range(1..=7680)).changed();
+                    let mut edited = crate::field::number(ui, &mut edit.width, 1..=7680);
                     ui.label("×");
-                    edited |= ui.add(egui::DragValue::new(&mut edit.height).range(1..=4320)).changed();
+                    edited |= crate::field::number(ui, &mut edit.height, 1..=4320);
                     for (w, h) in [(256, 224), (320, 240), (640, 480)] {
                         if ui.small_button(format!("{w}×{h}")).clicked() {
                             (edit.width, edit.height) = (w, h);
@@ -740,9 +741,9 @@ impl App {
                 ));
                 let mut screen = edit.calc_screen.or(output_size).unwrap_or([3840, 2160]);
                 ui.label(l.t("écran", "screen"));
-                let mut edited = ui.add(egui::DragValue::new(&mut screen[0]).range(1..=7680)).changed();
+                let mut edited = crate::field::number(ui, &mut screen[0], 1..=7680);
                 ui.label("×");
-                edited |= ui.add(egui::DragValue::new(&mut screen[1]).range(1..=4320)).changed();
+                edited |= crate::field::number(ui, &mut screen[1], 1..=4320);
                 if edited {
                     edit.calc_screen = Some(screen);
                 }
@@ -756,9 +757,9 @@ impl App {
                     edit.calc_screen = None;
                 }
                 ui.label(l.t("jeu", "game"));
-                ui.add(egui::DragValue::new(&mut edit.calc_game[0]).range(1..=7680));
+                crate::field::number(ui, &mut edit.calc_game[0], 1..=7680);
                 ui.label("×");
-                ui.add(egui::DragValue::new(&mut edit.calc_game[1]).range(1..=4320));
+                crate::field::number(ui, &mut edit.calc_game[1], 1..=4320);
                 ui.checkbox(&mut edit.calc_integer, l.t("échelle entière", "integer scale"));
                 let by = game_scale(screen, edit.calc_game, edit.calc_integer);
                 let [x, y, w, h] = game_rect(screen, edit.calc_game, edit.calc_integer);

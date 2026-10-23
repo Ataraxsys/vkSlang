@@ -420,9 +420,9 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.label(l.t("Résolution", "Resolution"));
             let mut game = plan.game();
-            let mut edited = ui.add(egui::DragValue::new(&mut game[0]).range(1..=4096)).changed();
+            let mut edited = crate::field::number(ui, &mut game[0], 1..=4096);
             ui.label("×");
-            edited |= ui.add(egui::DragValue::new(&mut game[1]).range(1..=4096)).changed();
+            edited |= crate::field::number(ui, &mut game[1], 1..=4096);
             if edited {
                 plan.pixel = [plan.zone[2] as f32 / game[0] as f32, plan.zone[3] as f32 / game[1] as f32];
             }
