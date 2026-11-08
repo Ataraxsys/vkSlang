@@ -457,6 +457,7 @@ impl App {
         self.send(Request::SetSource { source: p.source.clone() });
         self.send(Request::SetHdr { hdr: p.hdr });
         self.send(Request::SetSubframes { subframes: p.subframes, black: p.subframe_black });
+        self.send(Request::SetPacer { on: p.pacer });
         self.source = Some(SourceEdit::from(&p.source));
         self.pending_params = Some(p.params.clone());
         self.info(format!("{} « {} »", self.lang.t("profil appliqué :", "profile applied:"), p.name));
@@ -1133,6 +1134,21 @@ impl App {
                     hz = found.round() as u32;
                     hz_changed = true;
                 }
+            }
+        });
+        let mut pacer = state.pacer;
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .checkbox(&mut pacer, l.t("Toujours à la fréquence de l'écran (expérimental)", "Always at the display's rate (experimental)"))
+                .on_hover_text(l.t(
+                    "vkSlang présente lui-même à chaque rafraîchissement de l'écran, quelle que soit la cadence du jeu, \
+                     même irrégulière. Remplace les présentations par image. Coupe-le en cas de saccades ou de blocage.",
+                    "vkSlang presents on every display refresh itself, whatever the game's frame rate, even uneven. \
+                     Replaces presentations per frame. Turn it off on stutter or hangs.",
+                ))
+                .changed()
+            {
+                self.send(Request::SetPacer { on: pacer });
             }
         });
         if changed {

@@ -74,6 +74,8 @@ pub struct Config {
     pub subframe_black: bool,
     /// Refresh rate of the display, for automatic subframes (0 = unknown).
     pub display_hz: f32,
+    /// Experimental: present at `display_hz` from a thread of the layer.
+    pub pacer: bool,
 }
 
 pub fn get() -> &'static Config {
@@ -379,6 +381,10 @@ impl Config {
                 .and_then(|v| v.parse::<f32>().ok())
                 .filter(|v| v.is_finite() && *v >= 0.0)
                 .unwrap_or(0.0),
+            pacer: match kv.get("pacer") {
+                Some(v) => matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"),
+                None => profile.as_ref().is_some_and(|p| p.pacer),
+            },
             subframe_black: match kv.get("subframe_mode") {
                 Some(v) => v.eq_ignore_ascii_case("black") || v.eq_ignore_ascii_case("bfi"),
                 None => profile.as_ref().is_some_and(|p| p.subframe_black),

@@ -33,6 +33,7 @@ pub struct Control {
     pub subframes: u32,
     pub subframe_black: bool,
     pub display_hz: f32,
+    pub pacer: bool,
 
     // ---- published (written by the runtime) ----
     pub running_presets: Vec<PathBuf>,
@@ -63,6 +64,7 @@ static CONTROL: LazyLock<Mutex<Control>> = LazyLock::new(|| {
         subframes: cfg.subframes,
         subframe_black: cfg.subframe_black,
         display_hz: cfg.display_hz,
+        pacer: cfg.pacer,
         running_presets: Vec::new(),
         loading: false,
         error: None,
@@ -100,6 +102,7 @@ impl Control {
             subframes: self.subframes,
             subframes_now: self.subframes_now,
             display_hz: self.display_hz,
+            pacer: self.pacer,
             subframe_black: self.subframe_black,
             params: self.params.clone(),
             capture: self.capture.clone(),

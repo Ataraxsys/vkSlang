@@ -225,6 +225,15 @@ pub unsafe extern "system" fn create_device(
         active,
         queue_families: Mutex::new(HashMap::new()),
         runtime: Mutex::new(None),
+        gate: Default::default(),
+        submit2: std::mem::transmute::<vk::PFN_vkVoidFunction, Option<vk::PFN_vkQueueSubmit2>>(next_gdpa(
+            handle,
+            c"vkQueueSubmit2".as_ptr(),
+        )),
+        submit2_khr: std::mem::transmute::<vk::PFN_vkVoidFunction, Option<vk::PFN_vkQueueSubmit2>>(next_gdpa(
+            handle,
+            c"vkQueueSubmit2KHR".as_ptr(),
+        )),
     };
     DEVICES.lock().unwrap().insert(state::dispatch_key(handle), Arc::new(data));
     result
@@ -396,6 +405,17 @@ pub unsafe extern "system" fn create_swapchain(
     let Some(dev) = state::device(device) else {
         return vk::Result::ERROR_INITIALIZATION_FAILED;
     };
+    // The old swapchain must not be presented to by the pacer meanwhile.
+    dev.gate.pass(|| create_swapchain_locked(&dev, device, p_create_info, p_allocator, p_swapchain))
+}
+
+unsafe fn create_swapchain_locked(
+    dev: &Arc<DeviceData>,
+    device: vk::Device,
+    p_create_info: *const vk::SwapchainCreateInfoKHR,
+    p_allocator: *const vk::AllocationCallbacks,
+    p_swapchain: *mut vk::SwapchainKHR,
+) -> vk::Result {
     let next = dev.swapchain_fn.create_swapchain_khr;
     let ci = &*p_create_info;
     if !dev.active {
@@ -406,7 +426,7 @@ pub unsafe extern "system" fn create_swapchain(
     // swapchain is promoted to HDR10 below.
     let mut guard = dev.runtime.lock().unwrap();
     if guard.is_none() {
-        match Runtime::new(&dev) {
+        match Runtime::new(dev) {
             Ok(rt) => *guard = Some(rt),
             Err(e) => {
                 log_error!("cannot create layer runtime: {e}");
@@ -415,9 +435,9 @@ pub unsafe extern "system" fn create_swapchain(
             }
         }
     }
-    guard.as_mut().unwrap().ensure_chain(&dev);
+    guard.as_mut().unwrap().ensure_chain(dev);
 
-    let Some((mut output_format, mutable)) = plan_swapchain(&dev, ci) else {
+    let Some((mut output_format, mutable)) = plan_swapchain(dev, ci) else {
         drop(guard);
         return next(device, p_create_info, p_allocator, p_swapchain);
     };
@@ -446,7 +466,7 @@ pub unsafe extern "system" fn create_swapchain(
 
     // Application format kept for the raw-bit copy of what the game renders.
     let app_format = ci.image_format;
-    let hdr_available = hdr10_available(&dev, ci);
+    let hdr_available = hdr10_available(dev, ci);
     let promoted = hdr_available && want_hdr10();
     if want_hdr10() && !hdr_available {
         log_warn!("HDR asked for, but this swapchain cannot be HDR10 (display or format), keeping SDR");
@@ -515,7 +535,7 @@ pub unsafe extern "system" fn create_swapchain(
     let rt = guard.as_mut().unwrap();
     // Tracked even if the preset failed to load: another one can be loaded
     // live from vkslang-ui.
-    match images.map(|imgs| SwapchainState::new(&dev, &plan, imgs)) {
+    match images.map(|imgs| SwapchainState::new(dev, &plan, imgs)) {
         Some(Ok(state)) => {
             log_info!(
                 "processing swapchain {}x{} {:?}{}",
@@ -538,10 +558,12 @@ pub unsafe extern "system" fn destroy_swapchain(
     p_allocator: *const vk::AllocationCallbacks,
 ) {
     let Some(dev) = state::device(device) else { return };
-    if let Some(rt) = dev.runtime.lock().unwrap().as_mut() {
-        rt.forget_swapchain(&dev, swapchain);
-    }
-    (dev.swapchain_fn.destroy_swapchain_khr)(device, swapchain, p_allocator);
+    dev.gate.pass(|| {
+        if let Some(rt) = dev.runtime.lock().unwrap().as_mut() {
+            rt.forget_swapchain(&dev, swapchain);
+        }
+        (dev.swapchain_fn.destroy_swapchain_khr)(device, swapchain, p_allocator);
+    });
 }
 
 pub unsafe extern "system" fn queue_present(queue: vk::Queue, p_present_info: *const vk::PresentInfoKHR) -> vk::Result {
@@ -549,6 +571,14 @@ pub unsafe extern "system" fn queue_present(queue: vk::Queue, p_present_info: *c
     let Some(dev) = state::device(queue) else {
         return vk::Result::ERROR_DEVICE_LOST;
     };
+    let result = dev.gate.pass(|| present(&dev, queue, p_present_info));
+    if dev.active {
+        start_pacer(&dev);
+    }
+    result
+}
+
+unsafe fn present(dev: &Arc<DeviceData>, queue: vk::Queue, p_present_info: *const vk::PresentInfoKHR) -> vk::Result {
     let next = dev.swapchain_fn.queue_present_khr;
     if !dev.active {
         return next(queue, p_present_info);
@@ -566,7 +596,7 @@ pub unsafe extern "system" fn queue_present(queue: vk::Queue, p_present_info: *c
         return next(queue, p_present_info);
     };
     // Apply what vkslang-ui changed since the last frame.
-    rt.sync(&dev);
+    rt.sync(dev);
     if !rt.is_rendering() {
         drop(guard);
         return next(queue, p_present_info);
@@ -581,7 +611,7 @@ pub unsafe extern "system" fn queue_present(queue: vk::Queue, p_present_info: *c
         // The application's semaphores are consumed by our first submission.
         let wait: &[vk::Semaphore] = if waits.is_empty() { app_waits } else { &[] };
         let app_queue = (!same_family).then_some(queue);
-        match rt.render(&dev, submit_queue, swapchain, index, wait, app_queue, None) {
+        match rt.render(dev, submit_queue, swapchain, index, wait, app_queue, None) {
             Ok(Some(sem)) => {
                 waits.push(sem);
                 processed.push(swapchain);
@@ -605,12 +635,14 @@ pub unsafe extern "system" fn queue_present(queue: vk::Queue, p_present_info: *c
     info.wait_semaphore_count = waits.len() as u32;
     info.p_wait_semaphores = waits.as_ptr();
     let result = next(queue, &info);
+    rt.app_presented(submit_queue, queue);
 
     // Extra presentations of the same frame, so interlacing presets alternate
     // fields faster than the application draws (or for black frame insertion).
     let (subframes, black) = {
         let ctl = crate::control::control();
-        (ctl.subframes_now, ctl.subframe_black)
+        // The pacer presents the extra frames itself.
+        (if ctl.pacer { 1 } else { ctl.subframes_now }, ctl.subframe_black)
     };
     // HDR switched on or off since the swapchain was made: ask the
     // application to recreate it, which is where the format changes.
@@ -626,7 +658,7 @@ pub unsafe extern "system" fn queue_present(queue: vk::Queue, p_present_info: *c
     }
     if subframes > 1 && matches!(result, vk::Result::SUCCESS | vk::Result::SUBOPTIMAL_KHR) {
         for swapchain in processed {
-            rt.present_subframes(&dev, submit_queue, queue, swapchain, subframes, black);
+            rt.present_subframes(dev, submit_queue, queue, swapchain, subframes, black);
         }
     }
     drop(guard);
@@ -634,4 +666,195 @@ pub unsafe extern "system" fn queue_present(queue: vk::Queue, p_present_info: *c
         Some(answer) if result == vk::Result::SUCCESS => answer,
         _ => result,
     }
+}
+
+// ---- Queue access shared with the pacer thread -----------------------------
+//
+// Vulkan requires queues (and a swapchain's acquires) to be externally
+// synchronized. The pacer presents from its own thread on the application's
+// queue, so while it runs every call below goes through `DeviceData::gate`.
+
+pub unsafe extern "system" fn queue_submit(
+    queue: vk::Queue,
+    count: u32,
+    p_submits: *const vk::SubmitInfo,
+    fence: vk::Fence,
+) -> vk::Result {
+    let Some(dev) = state::device(queue) else { return vk::Result::ERROR_DEVICE_LOST };
+    dev.gate.pass(|| (dev.fns.fp_v1_0().queue_submit)(queue, count, p_submits, fence))
+}
+
+unsafe fn submit2(
+    queue: vk::Queue,
+    count: u32,
+    p_submits: *const vk::SubmitInfo2,
+    fence: vk::Fence,
+    pick: impl Fn(&DeviceData) -> Option<vk::PFN_vkQueueSubmit2>,
+) -> vk::Result {
+    let Some(dev) = state::device(queue) else { return vk::Result::ERROR_DEVICE_LOST };
+    let Some(next) = pick(&dev) else { return vk::Result::ERROR_FEATURE_NOT_PRESENT };
+    dev.gate.pass(|| next(queue, count, p_submits, fence))
+}
+
+pub unsafe extern "system" fn queue_submit2(
+    queue: vk::Queue,
+    count: u32,
+    p_submits: *const vk::SubmitInfo2,
+    fence: vk::Fence,
+) -> vk::Result {
+    submit2(queue, count, p_submits, fence, |d| d.submit2)
+}
+
+pub unsafe extern "system" fn queue_submit2_khr(
+    queue: vk::Queue,
+    count: u32,
+    p_submits: *const vk::SubmitInfo2,
+    fence: vk::Fence,
+) -> vk::Result {
+    submit2(queue, count, p_submits, fence, |d| d.submit2_khr)
+}
+
+pub unsafe extern "system" fn queue_bind_sparse(
+    queue: vk::Queue,
+    count: u32,
+    p_infos: *const vk::BindSparseInfo,
+    fence: vk::Fence,
+) -> vk::Result {
+    let Some(dev) = state::device(queue) else { return vk::Result::ERROR_DEVICE_LOST };
+    dev.gate.pass(|| (dev.fns.fp_v1_0().queue_bind_sparse)(queue, count, p_infos, fence))
+}
+
+pub unsafe extern "system" fn queue_wait_idle(queue: vk::Queue) -> vk::Result {
+    let Some(dev) = state::device(queue) else { return vk::Result::ERROR_DEVICE_LOST };
+    dev.gate.pass(|| (dev.fns.fp_v1_0().queue_wait_idle)(queue))
+}
+
+pub unsafe extern "system" fn device_wait_idle(device: vk::Device) -> vk::Result {
+    let Some(dev) = state::device(device) else { return vk::Result::ERROR_DEVICE_LOST };
+    dev.gate.pass(|| (dev.fns.fp_v1_0().device_wait_idle)(device))
+}
+
+/// Longest an acquire blocks inside the gate. Some waiting is needed: on
+/// Wayland only a blocking acquire reads the compositor's events that free
+/// images. Bounded, because the image waited for may be the pacer's, to be
+/// presented once it gets the lock.
+pub const ACQUIRE_SLICE_NS: u64 = 2_000_000;
+
+/// An acquire while the pacer runs: in slices of [`ACQUIRE_SLICE_NS`],
+/// releasing the lock in between, until `timeout` runs out.
+unsafe fn acquire_paced(dev: &DeviceData, timeout: u64, mut acquire: impl FnMut(u64) -> vk::Result) -> vk::Result {
+    let started = std::time::Instant::now();
+    loop {
+        let left = timeout.saturating_sub(started.elapsed().as_nanos() as u64);
+        let r = {
+            let _held = dev.gate.hold();
+            acquire(left.min(ACQUIRE_SLICE_NS))
+        };
+        if r != vk::Result::NOT_READY && r != vk::Result::TIMEOUT {
+            return r;
+        }
+        if left <= ACQUIRE_SLICE_NS {
+            return r;
+        }
+        // Let the pacer in.
+        std::thread::yield_now();
+    }
+}
+
+pub unsafe extern "system" fn acquire_next_image(
+    device: vk::Device,
+    swapchain: vk::SwapchainKHR,
+    timeout: u64,
+    semaphore: vk::Semaphore,
+    fence: vk::Fence,
+    p_index: *mut u32,
+) -> vk::Result {
+    let Some(dev) = state::device(device) else { return vk::Result::ERROR_DEVICE_LOST };
+    let next = dev.swapchain_fn.acquire_next_image_khr;
+    let acquire = |t| next(device, swapchain, t, semaphore, fence, p_index);
+    dev.gate.pass_or(|| acquire(timeout), || acquire_paced(&dev, timeout, acquire))
+}
+
+pub unsafe extern "system" fn acquire_next_image2(
+    device: vk::Device,
+    p_info: *const vk::AcquireNextImageInfoKHR,
+    p_index: *mut u32,
+) -> vk::Result {
+    let Some(dev) = state::device(device) else { return vk::Result::ERROR_DEVICE_LOST };
+    let next = dev.swapchain_fn.acquire_next_image2_khr;
+    let info = *p_info;
+    let timeout = info.timeout;
+    let acquire = |t| {
+        let mut info = info;
+        info.timeout = t;
+        next(device, &info, p_index)
+    };
+    dev.gate.pass_or(|| acquire(timeout), || acquire_paced(&dev, timeout, acquire))
+}
+
+// ---- Pacer: presentations at the display's refresh rate -------------------
+
+/// Starts the pacer thread of this device if it is asked for and not running.
+fn start_pacer(dev: &Arc<DeviceData>) {
+    let wanted = {
+        let ctl = crate::control::control();
+        ctl.pacer && ctl.display_hz > 0.0
+    };
+    if !wanted || dev.gate.set_running(true) {
+        return;
+    }
+    let weak = Arc::downgrade(dev);
+    let spawned = std::thread::Builder::new().name("vkslang-pacer".into()).spawn(move || pacer(weak));
+    if let Err(e) = spawned {
+        log_error!("cannot start the pacer: {e}");
+        dev.gate.set_running(false);
+    }
+}
+
+/// Presents the application's last frame again whenever a display refresh
+/// went by without a presentation, so the preset runs at the display's rate
+/// whatever the game's: its own frames, from the application's thread, and
+/// these in between. Each one waits for nothing: an image not free yet is
+/// left for the next refresh.
+fn pacer(device: std::sync::Weak<DeviceData>) {
+    log_info!("pacer started");
+    loop {
+        let Some(dev) = device.upgrade() else { return };
+        let (wanted, hz, black) = {
+            let ctl = crate::control::control();
+            (ctl.pacer, ctl.display_hz, ctl.subframe_black)
+        };
+        if !wanted || hz <= 0.0 {
+            break;
+        }
+        let period = std::time::Duration::from_secs_f64(1.0 / hz as f64);
+        let wait = {
+            // A call of the application that started before the pacer may
+            // still be running outside the lock: try again shortly.
+            let Some(_held) = dev.gate.try_hold() else {
+                drop(dev);
+                std::thread::sleep(std::time::Duration::from_micros(200));
+                continue;
+            };
+            let mut guard = dev.runtime.lock().unwrap();
+            let Some(rt) = guard.as_mut() else { break };
+            let since = rt.since_last_present();
+            // A little early rather than late: a presentation queued before
+            // the refresh is shown at it.
+            if since + period / 8 >= period {
+                // SAFETY: under the gate and the runtime lock, like the
+                // application's own present.
+                unsafe { rt.present_paced(&dev, hz, black) };
+                period
+            } else {
+                period - since
+            }
+        };
+        drop(dev);
+        std::thread::sleep(wait);
+    }
+    if let Some(dev) = device.upgrade() {
+        dev.gate.set_running(false);
+    }
+    log_info!("pacer stopped");
 }

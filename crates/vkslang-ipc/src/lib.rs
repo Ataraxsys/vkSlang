@@ -52,6 +52,11 @@ pub enum Request {
     SetDisplayHz {
         hz: f32,
     },
+    /// Experimental: present at the display's refresh rate from a thread of
+    /// the layer, whatever the game's frame rate.
+    SetPacer {
+        on: bool,
+    },
     /// Grab the picture as the application drew it, before the preset, so the
     /// UI can measure its pixel size. Answered immediately; the capture shows
     /// up in `State::capture` once a frame has been presented.
@@ -342,6 +347,8 @@ pub struct State {
     pub subframes_now: u32,
     /// Refresh rate of the display, for automatic subframes (0 = unknown).
     pub display_hz: f32,
+    /// Presentations at the display's rate from the layer's own thread.
+    pub pacer: bool,
     /// Extra subframes are black instead of running the preset.
     pub subframe_black: bool,
     /// Parameters in declaration order.
@@ -385,6 +392,8 @@ pub mod profile {
         pub subframes: u32,
         #[serde(default)]
         pub subframe_black: bool,
+        #[serde(default)]
+        pub pacer: bool,
         /// Only the parameters that differ from the preset's own values.
         #[serde(default)]
         pub params: BTreeMap<String, f32>,
@@ -404,6 +413,7 @@ pub mod profile {
                 hdr: state.hdr,
                 subframes: state.subframes,
                 subframe_black: state.subframe_black,
+                pacer: state.pacer,
                 params: state
                     .params
                     .iter()

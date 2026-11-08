@@ -37,8 +37,31 @@ unsafe fn device_hook(name: &CStr) -> vk::PFN_vkVoidFunction {
         b"vkCreateSwapchainKHR" => pfn!(hooks::create_swapchain),
         b"vkDestroySwapchainKHR" => pfn!(hooks::destroy_swapchain),
         b"vkQueuePresentKHR" => pfn!(hooks::queue_present),
+        b"vkQueueSubmit" => pfn!(hooks::queue_submit),
+        b"vkQueueSubmit2" => pfn!(hooks::queue_submit2),
+        b"vkQueueSubmit2KHR" => pfn!(hooks::queue_submit2_khr),
+        b"vkQueueBindSparse" => pfn!(hooks::queue_bind_sparse),
+        b"vkQueueWaitIdle" => pfn!(hooks::queue_wait_idle),
+        b"vkDeviceWaitIdle" => pfn!(hooks::device_wait_idle),
+        b"vkAcquireNextImageKHR" => pfn!(hooks::acquire_next_image),
+        b"vkAcquireNextImage2KHR" => pfn!(hooks::acquire_next_image2),
         _ => None,
     }
+}
+
+/// Hooks that only serialize queue access with the pacer thread.
+fn gated(name: &CStr) -> bool {
+    matches!(
+        name.to_bytes(),
+        b"vkQueueSubmit"
+            | b"vkQueueSubmit2"
+            | b"vkQueueSubmit2KHR"
+            | b"vkQueueBindSparse"
+            | b"vkQueueWaitIdle"
+            | b"vkDeviceWaitIdle"
+            | b"vkAcquireNextImageKHR"
+            | b"vkAcquireNextImage2KHR"
+    )
 }
 
 unsafe fn instance_hook(name: &CStr) -> vk::PFN_vkVoidFunction {
@@ -89,6 +112,15 @@ unsafe extern "system" fn get_instance_proc_addr(
 unsafe extern "system" fn get_device_proc_addr(device: vk::Device, p_name: *const c_char) -> vk::PFN_vkVoidFunction {
     let name = CStr::from_ptr(p_name);
     if let Some(f) = device_hook(name) {
+        // Queue calls are only intercepted where the layer works, and only
+        // when the driver has them (vkQueueSubmit2 needs Vulkan 1.3).
+        if gated(name) && device != vk::Device::null() {
+            let data = state::device(device)?;
+            let next = (data.next_gdpa)(device, p_name);
+            if !data.active || next.is_none() {
+                return next;
+            }
+        }
         return Some(f);
     }
     if device == vk::Device::null() {

@@ -911,8 +911,14 @@ pub struct Runtime {
     fps: f32,
     /// Presentations per second (subframes included).
     present_fps: f32,
-    /// The application's own frame time, for automatic subframes.
+    /// Automatic subframes.
     pacing: Pacing,
+    /// Last presentation, the application's or the pacer's.
+    last_present: Instant,
+    /// Queues of the application's last present (submit, present), where
+    /// the pacer works, and how many times that frame was presented.
+    app_queues: Option<(vk::Queue, vk::Queue)>,
+    shown: u32,
 }
 
 /// Automatic subframes: as many presentations per game frame as the
@@ -1003,6 +1009,9 @@ impl Runtime {
             loader: None,
             failed: false,
             pacing: Pacing::default(),
+            last_present: Instant::now(),
+            app_queues: None,
+            shown: 0,
             enabled: true,
             hdr,
             applied_preset_gen: None,
@@ -1218,6 +1227,37 @@ impl Runtime {
         Some(vk::Result::SUBOPTIMAL_KHR)
     }
 
+    /// The application presented a new frame through these queues.
+    pub fn app_presented(&mut self, queue: vk::Queue, present_queue: vk::Queue) {
+        self.last_present = Instant::now();
+        self.app_queues = Some((queue, present_queue));
+        self.shown = 1;
+    }
+
+    pub fn since_last_present(&self) -> std::time::Duration {
+        self.last_present.elapsed()
+    }
+
+    /// The pacer's tick: the application's last frame presented once more on
+    /// every swapchain, waiting little for an image (the next tick will).
+    pub unsafe fn present_paced(&mut self, dev: &DeviceData, display_hz: f32, black: bool) {
+        let Some((queue, present_queue)) = self.app_queues else { return };
+        if !self.is_rendering() {
+            return;
+        }
+        let current = self.shown + 1;
+        // Presentations this frame will likely get, for CurrentSubFrame and
+        // TotalSubFrames.
+        let total = if self.fps > 1.0 { (display_hz / self.fps).round() as u32 } else { current }.max(current);
+        let swapchains: Vec<vk::SwapchainKHR> =
+            self.swapchains.iter().filter(|(_, s)| s.source.is_some()).map(|(&sc, _)| sc).collect();
+        for swapchain in swapchains {
+            let slice = crate::hooks::ACQUIRE_SLICE_NS;
+            self.present_extra(dev, queue, present_queue, swapchain, (current, total), black, slice);
+        }
+        self.shown = current;
+    }
+
     pub fn is_rendering(&self) -> bool {
         self.chain.is_some() && self.enabled && !self.failed
     }
@@ -1324,57 +1364,75 @@ impl Runtime {
         if total <= 1 || !self.is_rendering() || !self.swapchains.contains_key(&swapchain) {
             return;
         }
-        let d = &dev.fns;
         for current in 2..=total {
-            // The slot render() will use: waiting on its fence here frees its
-            // acquire semaphore before we reuse it.
-            let slot = self.next_slot;
-            if d.wait_for_fences(&[self.slots[slot].fence], true, u64::MAX).is_err() {
-                return;
-            }
-            let acquire = self.slots[slot].acquire;
-            let mut index = 0;
-            let r = (dev.swapchain_fn.acquire_next_image_khr)(
-                dev.handle,
-                swapchain,
-                50_000_000, // 50 ms: never hold the application's loop hostage
-                acquire,
-                vk::Fence::null(),
-                &mut index,
-            );
-            if r != vk::Result::SUCCESS && r != vk::Result::SUBOPTIMAL_KHR {
-                // Every image is busy: skip the rest of this frame's
-                // subframes rather than delay the application.
-                log_debug!("no free image for subframe {current}/{total} ({r})");
-                return;
-            }
-
-            let done = if black {
-                self.present_black(dev, queue, swapchain, index, acquire)
-            } else {
-                self.render(dev, queue, swapchain, index, &[acquire], None, Some((current, total))).unwrap_or(None)
-            };
-            // Nothing was submitted: the image still has to go back to the
-            // swapchain, or the application would run out of images. It is
-            // presented as it is, waiting on the acquire semaphore no
-            // submission consumed.
-            let (wait, finished) = match done {
-                Some(done) => ([done], false),
-                None => ([acquire], true),
-            };
-            let swapchains = [swapchain];
-            let indices = [index];
-            let info =
-                vk::PresentInfoKHR::default().wait_semaphores(&wait).swapchains(&swapchains).image_indices(&indices);
-            let r = (dev.swapchain_fn.queue_present_khr)(present_queue, &info);
-            if r != vk::Result::SUCCESS && r != vk::Result::SUBOPTIMAL_KHR {
-                log_debug!("subframe present failed ({r})");
-                return;
-            }
-            if finished {
+            // 50 ms: never hold the application's loop hostage.
+            let extra = (current, total);
+            if !self.present_extra(dev, queue, present_queue, swapchain, extra, black, 50_000_000) {
                 return;
             }
         }
+    }
+
+    /// The application's last frame presented once more on `swapchain`:
+    /// through the preset again (redrawn, feedback and history held) or
+    /// black. False when nothing could be presented, ending the series.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn present_extra(
+        &mut self,
+        dev: &DeviceData,
+        queue: vk::Queue,
+        present_queue: vk::Queue,
+        swapchain: vk::SwapchainKHR,
+        (current, total): (u32, u32),
+        black: bool,
+        timeout: u64,
+    ) -> bool {
+        let d = &dev.fns;
+        // The slot render() will use: waiting on its fence here frees its
+        // acquire semaphore before we reuse it.
+        let slot = self.next_slot;
+        if d.wait_for_fences(&[self.slots[slot].fence], true, u64::MAX).is_err() {
+            return false;
+        }
+        let acquire = self.slots[slot].acquire;
+        let mut index = 0;
+        let r = (dev.swapchain_fn.acquire_next_image_khr)(
+            dev.handle,
+            swapchain,
+            timeout,
+            acquire,
+            vk::Fence::null(),
+            &mut index,
+        );
+        if r != vk::Result::SUCCESS && r != vk::Result::SUBOPTIMAL_KHR {
+            // Every image is busy: skip rather than delay the application.
+            log_debug!("no free image for subframe {current}/{total} ({r})");
+            return false;
+        }
+
+        let done = if black {
+            self.present_black(dev, queue, swapchain, index, acquire)
+        } else {
+            self.render(dev, queue, swapchain, index, &[acquire], None, Some((current, total))).unwrap_or(None)
+        };
+        // Nothing was submitted: the image still has to go back to the
+        // swapchain, or the application would run out of images. It is
+        // presented as it is, waiting on the acquire semaphore no submission
+        // consumed.
+        let (wait, presented) = match done {
+            Some(done) => ([done], true),
+            None => ([acquire], false),
+        };
+        let swapchains = [swapchain];
+        let indices = [index];
+        let info = vk::PresentInfoKHR::default().wait_semaphores(&wait).swapchains(&swapchains).image_indices(&indices);
+        let r = (dev.swapchain_fn.queue_present_khr)(present_queue, &info);
+        if r != vk::Result::SUCCESS && r != vk::Result::SUBOPTIMAL_KHR {
+            log_debug!("subframe present failed ({r})");
+            return false;
+        }
+        self.last_present = Instant::now();
+        presented
     }
 
     /// Cheap black frame insertion: clear the acquired image, no shader.

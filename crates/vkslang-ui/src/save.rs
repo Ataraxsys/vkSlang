@@ -134,6 +134,7 @@ pub fn update_config_text(existing: &str, state: &State) -> String {
                 | "expand_gamut"
                 | "subframes"
                 | "subframe_mode"
+                | "pacer"
         ) || key.starts_with("param.")
     };
     let mut out: Vec<String> = existing
@@ -179,6 +180,9 @@ pub fn update_config_text(existing: &str, state: &State) -> String {
         n => format!("subframes = {n}"),
     });
     out.push(format!("subframe_mode = {}", if state.subframe_black { "black" } else { "shader" }));
+    if state.pacer {
+        out.push("pacer = on".into());
+    }
     for (name, value) in changed_params(state) {
         out.push(format!("param.{name} = {value}"));
     }

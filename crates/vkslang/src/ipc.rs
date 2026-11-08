@@ -126,6 +126,7 @@ pub fn handle(request: Request) -> Response {
             ctl.subframes = subframes.min(crate::control::MAX_SUBFRAMES);
             ctl.subframe_black = black;
         }
+        Request::SetPacer { on } => ctl.pacer = on,
         Request::SetDisplayHz { hz } => ctl.display_hz = if hz.is_finite() { hz.clamp(0.0, 1000.0) } else { 0.0 },
     }
     Response::State(ctl.snapshot())
