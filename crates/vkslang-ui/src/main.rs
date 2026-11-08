@@ -5,6 +5,7 @@
 //! resolution while it runs, then save the result.
 
 mod detect;
+mod display;
 mod field;
 mod i18n;
 mod image;
@@ -140,6 +141,10 @@ impl SourceEdit {
 }
 
 struct App {
+    /// Refresh rate of the display, for automatic subframes: vkSlang.conf's
+    /// `display_hz`, else detected once and written there so games launched
+    /// without the panel know it too.
+    display_hz: f32,
     targets: Vec<Target>,
     selected: Option<u32>,
     client: Option<Client>,
@@ -269,7 +274,18 @@ fn process_name(pid: u32) -> Option<String> {
 
 impl App {
     fn new() -> App {
+        let display_hz = match save::config_key("display_hz").and_then(|v| v.parse::<f32>().ok()) {
+            Some(hz) => hz,
+            None => {
+                let hz = display::detect_hz().map_or(0.0, |hz| hz.round());
+                if hz > 0.0 {
+                    let _ = save::set_config_key("display_hz", Some(&hz.to_string()));
+                }
+                hz
+            }
+        };
         App {
+            display_hz,
             targets: Vec::new(),
             selected: None,
             client: None,
@@ -382,6 +398,9 @@ impl App {
                 self.selected = Some(pid);
                 self.client = Some(client);
                 self.send(Request::GetState);
+                if self.display_hz > 0.0 && self.state.as_ref().is_some_and(|s| s.display_hz != self.display_hz) {
+                    self.send(Request::SetDisplayHz { hz: self.display_hz });
+                }
             }
             Err(e) => self.error(format!(
                 "{} {}: {e}",
@@ -1058,22 +1077,43 @@ impl App {
         let l = self.lang;
         let Some(state) = self.state.as_ref() else { return };
         let (mut subframes, mut black) = (state.subframes, state.subframe_black);
+        let now = state.subframes_now.max(1);
         let mut changed = false;
+        let mut hz = self.display_hz.round() as u32;
+        let mut hz_changed = false;
 
         ui.horizontal_wrapped(|ui| {
             ui.label(l.t("Présentations par image", "Presentations per frame"));
             let (source, presented) = (state.source_fps, state.present_fps);
-            changed |= ui
-                .add(egui::Slider::new(&mut subframes, 1..=8).integer())
+            let mut auto = subframes == 0;
+            if ui
+                .checkbox(&mut auto, "Auto")
                 .on_hover_text(l.t(
-                    "Présente chaque image plusieurs fois pour que les presets entrelacés alternent les trames \
-                     plus vite que le jeu. 3 convient à un jeu 60 Hz sur un écran 240 Hz.",
-                    "Present each frame several times so interlacing presets alternate fields \
-                     faster than the game draws. 3 suits a 60 Hz game on a 240 Hz display.",
+                    "Autant de présentations que la fréquence de l'écran le permet, d'après les fps du jeu : \
+                     le preset tourne à la fréquence de l'écran (60 fps sur 240 Hz : 4).",
+                    "As many presentations as the display's refresh rate holds, from the game's fps: \
+                     the preset runs at the display's rate (60 fps on 240 Hz: 4).",
                 ))
-                .changed();
+                .changed()
+            {
+                subframes = if auto { 0 } else { now };
+                changed = true;
+            }
+            if auto {
+                ui.label(format!("→ {now}"));
+            } else {
+                changed |= ui
+                    .add(egui::Slider::new(&mut subframes, 1..=8).integer())
+                    .on_hover_text(l.t(
+                        "Présente chaque image plusieurs fois pour que les presets entrelacés alternent les trames \
+                     plus vite que le jeu. 3 convient à un jeu 60 Hz sur un écran 240 Hz.",
+                        "Present each frame several times so interlacing presets alternate fields \
+                     faster than the game draws. 3 suits a 60 Hz game on a 240 Hz display.",
+                    ))
+                    .changed();
+            }
             ui.weak(format!("· {source:.0} fps source, {presented:.0} presented/s"));
-            ui.add_enabled_ui(subframes > 1, |ui| {
+            ui.add_enabled_ui(subframes != 1, |ui| {
                 changed |= ui.selectable_value(&mut black, false, l.t("preset", "preset")).changed();
                 changed |= ui
                     .selectable_value(&mut black, true, l.t("noir (BFI)", "black (BFI)"))
@@ -1084,8 +1124,26 @@ impl App {
                     .changed();
             });
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(l.t("Fréquence de l'écran", "Display refresh rate"));
+            hz_changed = crate::field::number(ui, &mut hz, 1..=1000);
+            ui.label("Hz");
+            if ui.small_button("⟲").on_hover_text(l.t("Détecter", "Detect")).clicked() {
+                if let Some(found) = display::detect_hz() {
+                    hz = found.round() as u32;
+                    hz_changed = true;
+                }
+            }
+        });
         if changed {
             self.send(Request::SetSubframes { subframes, black });
+        }
+        if hz_changed {
+            self.display_hz = hz as f32;
+            if let Err(e) = save::set_config_key("display_hz", Some(&hz.to_string())) {
+                self.error(format!("{}: {e}", save::config_path().display()));
+            }
+            self.send(Request::SetDisplayHz { hz: self.display_hz });
         }
     }
 

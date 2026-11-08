@@ -12,7 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const PROTOCOL_VERSION: u32 = 15;
+pub const PROTOCOL_VERSION: u32 = 16;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -43,9 +43,14 @@ pub enum Request {
         hdr: HdrSettings,
     },
     /// Presentations per application frame (interlacing, BFI).
+    /// `subframes` 0 is automatic: as many as fit the display's refresh rate.
     SetSubframes {
         subframes: u32,
         black: bool,
+    },
+    /// Refresh rate of the display, for automatic subframes (0 = unknown).
+    SetDisplayHz {
+        hz: f32,
     },
     /// Grab the picture as the application drew it, before the preset, so the
     /// UI can measure its pixel size. Answered immediately; the capture shows
@@ -331,8 +336,12 @@ pub struct State {
     pub source_fps: f32,
     /// Presentations per second reaching the display (subframes included).
     pub present_fps: f32,
-    /// Presentations per application frame (1 = untouched).
+    /// Presentations per application frame (1 = untouched, 0 = automatic).
     pub subframes: u32,
+    /// Presentations per frame actually used (resolves automatic).
+    pub subframes_now: u32,
+    /// Refresh rate of the display, for automatic subframes (0 = unknown).
+    pub display_hz: f32,
     /// Extra subframes are black instead of running the preset.
     pub subframe_black: bool,
     /// Parameters in declaration order.
@@ -393,7 +402,7 @@ pub mod profile {
                 presets: state.presets.clone(),
                 source: state.source.clone(),
                 hdr: state.hdr,
-                subframes: state.subframes.max(1),
+                subframes: state.subframes,
                 subframe_black: state.subframe_black,
                 params: state
                     .params

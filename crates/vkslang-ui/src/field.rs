@@ -29,7 +29,13 @@ where
     }
     match text.trim().parse::<T>() {
         Ok(v) => {
-            let v = if v < *range.start() { *range.start() } else if v > *range.end() { *range.end() } else { v };
+            let v = if v < *range.start() {
+                *range.start()
+            } else if v > *range.end() {
+                *range.end()
+            } else {
+                v
+            };
             let changed = v != *value;
             *value = v;
             changed

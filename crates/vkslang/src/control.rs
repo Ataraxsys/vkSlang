@@ -14,6 +14,9 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use vkslang_ipc::{Capture, ColorSpace, HdrSettings, Output, Param, State, PROTOCOL_VERSION};
 
+/// Most presentations per application frame.
+pub const MAX_SUBFRAMES: u32 = 8;
+
 pub struct Control {
     // ---- desired (written by IPC) ----
     pub enabled: bool,
@@ -26,8 +29,10 @@ pub struct Control {
     pub source_gen: u64,
     /// Read every frame, no generation needed.
     pub hdr: HdrSettings,
+    /// 0 is automatic, see [`Control::subframes_for`].
     pub subframes: u32,
     pub subframe_black: bool,
+    pub display_hz: f32,
 
     // ---- published (written by the runtime) ----
     pub running_presets: Vec<PathBuf>,
@@ -38,6 +43,7 @@ pub struct Control {
     pub outputs: Vec<Output>,
     pub source_fps: f32,
     pub present_fps: f32,
+    pub subframes_now: u32,
     /// Pending capture request (maximum width), honoured on the next frame.
     pub capture_request: Option<u32>,
     pub capture: Option<Capture>,
@@ -56,6 +62,7 @@ static CONTROL: LazyLock<Mutex<Control>> = LazyLock::new(|| {
         hdr: cfg.hdr,
         subframes: cfg.subframes,
         subframe_black: cfg.subframe_black,
+        display_hz: cfg.display_hz,
         running_presets: Vec::new(),
         loading: false,
         error: None,
@@ -64,6 +71,7 @@ static CONTROL: LazyLock<Mutex<Control>> = LazyLock::new(|| {
         outputs: Vec::new(),
         source_fps: 0.0,
         present_fps: 0.0,
+        subframes_now: 1,
         capture_request: None,
         capture: None,
     })
@@ -90,6 +98,8 @@ impl Control {
             source_fps: self.source_fps,
             present_fps: self.present_fps,
             subframes: self.subframes,
+            subframes_now: self.subframes_now,
+            display_hz: self.display_hz,
             subframe_black: self.subframe_black,
             params: self.params.clone(),
             capture: self.capture.clone(),

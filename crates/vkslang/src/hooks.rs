@@ -610,7 +610,7 @@ pub unsafe extern "system" fn queue_present(queue: vk::Queue, p_present_info: *c
     // fields faster than the application draws (or for black frame insertion).
     let (subframes, black) = {
         let ctl = crate::control::control();
-        (ctl.subframes, ctl.subframe_black)
+        (ctl.subframes_now, ctl.subframe_black)
     };
     // HDR switched on or off since the swapchain was made: ask the
     // application to recreate it, which is where the format changes.
