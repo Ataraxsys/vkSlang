@@ -123,9 +123,10 @@ pub fn handle(request: Request) -> Response {
         }
         Request::Capture { max_width } => ctl.capture_request = Some(max_width.clamp(64, 8192)),
         Request::SetSubframes { subframes, black } => {
-            ctl.subframes = subframes.clamp(1, 8);
+            ctl.subframes = subframes.min(crate::control::MAX_SUBFRAMES);
             ctl.subframe_black = black;
         }
+        Request::SetDisplayHz { hz } => ctl.display_hz = if hz.is_finite() { hz.clamp(0.0, 1000.0) } else { 0.0 },
     }
     Response::State(ctl.snapshot())
 }

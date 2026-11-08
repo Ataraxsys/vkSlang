@@ -911,6 +911,72 @@ pub struct Runtime {
     fps: f32,
     /// Presentations per second (subframes included).
     present_fps: f32,
+    /// The application's own frame time, for automatic subframes.
+    pacing: Pacing,
+}
+
+/// Automatic subframes: as many presentations per game frame as the
+/// display's refresh rate holds, so the preset runs at about that rate
+/// whatever the game's (60 fps on 240 Hz gives 4, 30 fps gives 8).
+///
+/// The game's frame rate is only trustworthy while the subframes do not hold
+/// it back: once the presentations fill the display, a 60 fps game slowed to
+/// 40 by one late subframe would get 6 per frame and stay at 40. So when they
+/// do, one subframe less is tried for a window: if the game speeds up it was
+/// held back and that count stays, otherwise the previous one comes back and
+/// the next try waits twice as long.
+pub struct Pacing {
+    count: u32,
+    /// Count before the try, and the frame rate it gave.
+    trying: Option<(u32, f32)>,
+    /// Windows before the next try, and the wait after a useless one.
+    wait: u32,
+    backoff: u32,
+}
+
+/// Rate windows (half a second each) before the first try, and the longest
+/// wait between tries (five minutes).
+const FIRST_BACKOFF: u32 = 20;
+const MAX_BACKOFF: u32 = 600;
+
+impl Default for Pacing {
+    fn default() -> Pacing {
+        Pacing { count: 1, trying: None, wait: 0, backoff: FIRST_BACKOFF }
+    }
+}
+
+impl Pacing {
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// End of a rate window: `fps` the game's frame rate, `presented` the
+    /// presentations per second, both measured over it.
+    pub fn window(&mut self, fps: f32, presented: f32, display_hz: f32, max: u32) {
+        if fps < 1.0 || display_hz <= 0.0 {
+            *self = Pacing::default();
+            return;
+        }
+        if let Some((before, before_fps)) = self.trying.take() {
+            if fps > before_fps * 1.08 {
+                self.backoff = FIRST_BACKOFF;
+            } else {
+                self.count = before;
+                self.wait = self.backoff;
+                self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
+            }
+            return;
+        }
+        if presented < display_hz * 0.95 {
+            // Room left: the frame rate is the game's own.
+            self.count = ((display_hz / fps + 0.05).floor() as u32).clamp(1, max);
+        } else if self.wait > 0 {
+            self.wait -= 1;
+        } else if self.count > 1 {
+            self.trying = Some((self.count, fps));
+            self.count -= 1;
+        }
+    }
 }
 
 impl Runtime {
@@ -936,6 +1002,7 @@ impl Runtime {
             pending_init: None,
             loader: None,
             failed: false,
+            pacing: Pacing::default(),
             enabled: true,
             hdr,
             applied_preset_gen: None,
@@ -1047,7 +1114,8 @@ impl Runtime {
         }
 
         let window = self.rate_window.elapsed().as_secs_f32();
-        if window >= 0.5 {
+        let new_window = window >= 0.5;
+        if new_window {
             self.fps = self.frames_in_window as f32 / window;
             self.present_fps = self.presents_in_window as f32 / window;
             self.frames_in_window = 0;
@@ -1060,6 +1128,12 @@ impl Runtime {
         self.hdr = ctl.hdr;
         ctl.source_fps = self.fps;
         ctl.present_fps = self.present_fps;
+        if ctl.subframes != 0 {
+            self.pacing = Pacing::default();
+        } else if new_window {
+            self.pacing.window(self.fps, self.present_fps, ctl.display_hz, crate::control::MAX_SUBFRAMES);
+        }
+        ctl.subframes_now = if ctl.subframes == 0 { self.pacing.count() } else { ctl.subframes };
 
         // New preset requested (one load at a time; a newer request made
         // meanwhile starts as soon as the current one is installed).
@@ -2102,5 +2176,36 @@ mod tests {
         let total = vk::Extent2D { width: 1920, height: 1080 };
         let picture = vk::Rect2D { offset: vk::Offset2D::default(), extent: total };
         assert!(bar_rects(picture, total).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod pacing_tests {
+    use super::Pacing;
+
+    /// A game that runs at `natural` fps unless `count` presentations per
+    /// frame on a 240 Hz display hold it back.
+    fn run(p: &mut Pacing, natural: f32, windows: u32) {
+        for _ in 0..windows {
+            let fps = natural.min(240.0 / p.count() as f32);
+            p.window(fps, fps * p.count() as f32, 240.0, 8);
+        }
+    }
+
+    #[test]
+    fn fills_the_display_rate() {
+        for (natural, count) in [(60.0, 4), (30.0, 8), (70.0, 3), (144.0, 1), (50.0, 4)] {
+            let mut p = Pacing::default();
+            run(&mut p, natural, 200);
+            assert_eq!(p.count(), count, "{natural} fps");
+        }
+    }
+
+    #[test]
+    fn escapes_a_count_that_holds_the_game_back() {
+        // Locked at 6 per frame, the 60 fps game only reaches 40.
+        let mut p = Pacing { count: 6, ..Pacing::default() };
+        run(&mut p, 60.0, 400);
+        assert_eq!(p.count(), 4);
     }
 }

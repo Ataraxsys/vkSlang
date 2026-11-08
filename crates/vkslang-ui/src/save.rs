@@ -70,30 +70,43 @@ pub fn default_profile_for(process: &str) -> Option<String> {
 /// Sets (or clears, with `None`) that profile, leaving the rest of the file
 /// alone.
 pub fn set_default_profile(process: &str, name: Option<&str>) -> io::Result<()> {
+    set_config_key(&profile_key(process), name)
+}
+
+/// Sets (or clears) one key of vkSlang.conf, leaving the rest alone.
+pub fn set_config_key(key: &str, value: Option<&str>) -> io::Result<()> {
     let path = config_path();
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(&path, with_default_profile(&existing, process, name))
+    std::fs::write(&path, with_key(&existing, key, value))
 }
 
-/// `existing` with the `profile.<process>` line replaced, or removed.
-fn with_default_profile(existing: &str, process: &str, name: Option<&str>) -> String {
-    let key = profile_key(process);
+/// Value of one key of vkSlang.conf, if set.
+pub fn config_key(key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(config_path()).ok()?;
+    text.lines()
+        .filter_map(|line| line.split('#').next().unwrap_or("").split_once('='))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+        .map(|(_, v)| v.trim().to_string())
+}
+
+/// `existing` with the `key` line replaced, or removed.
+fn with_key(existing: &str, key: &str, value: Option<&str>) -> String {
     let mut lines: Vec<String> = existing
         .lines()
         .filter(|line| {
             let content = line.split('#').next().unwrap_or("");
             match content.split_once('=') {
-                Some((k, _)) => !k.trim().eq_ignore_ascii_case(&key),
+                Some((k, _)) => !k.trim().eq_ignore_ascii_case(key),
                 None => true,
             }
         })
         .map(str::to_string)
         .collect();
-    if let Some(name) = name {
-        lines.push(format!("{key} = {name}"));
+    if let Some(value) = value {
+        lines.push(format!("{key} = {value}"));
     }
     let mut text = lines.join("\n");
     text.push('\n');
@@ -161,8 +174,10 @@ pub fn update_config_text(existing: &str, state: &State) -> String {
     }
     out.push(format!("brightness_nits = {}", state.hdr.brightness_nits));
     out.push(format!("expand_gamut = {}", state.hdr.expand_gamut));
-    // 0 only happens with a default-constructed state; 1 is "untouched".
-    out.push(format!("subframes = {}", state.subframes.max(1)));
+    out.push(match state.subframes {
+        0 => "subframes = auto".to_string(),
+        n => format!("subframes = {n}"),
+    });
     out.push(format!("subframe_mode = {}", if state.subframe_black { "black" } else { "shader" }));
     for (name, value) in changed_params(state) {
         out.push(format!("param.{name} = {value}"));
@@ -198,6 +213,7 @@ mod tests {
         };
         State {
             presets: vec!["/s/crt.slangp".into()],
+            subframes: 1,
             source: SourceSettings {
                 res: vkslang_ipc::SourceSize::Fixed { size: [320, 240] },
                 duplicate: [1, 1],
@@ -225,10 +241,10 @@ mod tests {
     fn default_profile_line_is_rewritten() {
         let old = "# mine\nPROFILE.soh.exe = Old\nprocess = gamescope\n";
         assert_eq!(
-            with_default_profile(old, "soh.exe", Some("New")),
+            with_key(old, &profile_key("soh.exe"), Some("New")),
             "# mine\nprocess = gamescope\nprofile.soh.exe = New\n"
         );
-        assert_eq!(with_default_profile(old, "soh.exe", None), "# mine\nprocess = gamescope\n");
+        assert_eq!(with_key(old, &profile_key("soh.exe"), None), "# mine\nprocess = gamescope\n");
     }
 
     #[test]
@@ -254,6 +270,8 @@ mod tests {
         assert!(new.contains("expand_gamut = 0"));
         assert!(new.contains("subframes = 1"));
         assert!(new.contains("param.GAMMA = 2.4"));
+        let auto = State { subframes: 0, ..state() };
+        assert!(update_config_text(old, &auto).contains("subframes = auto"));
         assert!(!new.contains("param.MASK"));
     }
 }

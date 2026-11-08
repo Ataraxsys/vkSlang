@@ -67,9 +67,13 @@ pub struct Config {
     /// Presentations per application frame (1 = untouched). With a 60 Hz
     /// source on a 240 Hz display, 3 or 4 let interlacing presets alternate
     /// fields faster than the game's frame rate.
+    /// 0 is automatic (`subframes = auto`): from `display_hz` and the
+    /// game's measured frame rate.
     pub subframes: u32,
     /// Extra subframes are black (cheap BFI) instead of running the chain.
     pub subframe_black: bool,
+    /// Refresh rate of the display, for automatic subframes (0 = unknown).
+    pub display_hz: f32,
 }
 
 pub fn get() -> &'static Config {
@@ -366,10 +370,15 @@ impl Config {
             hdr: parse_hdr(&kv, profile.as_ref().map(|p| p.hdr)),
             subframes: kv
                 .get("subframes")
-                .and_then(|v| v.parse().ok())
+                .and_then(|v| if v.eq_ignore_ascii_case("auto") { Some(0) } else { v.parse().ok() })
                 .or_else(|| profile.as_ref().map(|p| p.subframes))
                 .unwrap_or(1)
-                .clamp(1, 8),
+                .min(crate::control::MAX_SUBFRAMES),
+            display_hz: kv
+                .get("display_hz")
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(0.0),
             subframe_black: match kv.get("subframe_mode") {
                 Some(v) => v.eq_ignore_ascii_case("black") || v.eq_ignore_ascii_case("bfi"),
                 None => profile.as_ref().is_some_and(|p| p.subframe_black),

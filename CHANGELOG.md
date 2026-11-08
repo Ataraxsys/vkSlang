@@ -33,6 +33,12 @@ swapchain through librashader, with a live control panel.
   the viewport's size when it ended the chain, fell back to its input's size
   once followed by another preset.
 
+- Automatic subframes (`subframes = auto`): as many presentations per game
+  frame as the display's refresh rate (`display_hz`) holds, from the game's
+  measured frame rate, without ever slowing the game down.
+- Subframes no longer advance feedback and history: afterglow and phosphor
+  persistence fade at the game's rate whatever the subframe count.
+
 ### Control panel (`vkslang-ui`)
 
 - Redesigned around what the user wants rather than the settings behind it:
