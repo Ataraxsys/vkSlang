@@ -24,3 +24,9 @@ strip = "debuginfo"
 
 [profile.dev]
 panic = "abort"
+
+# librashader-runtime-vk 0.12.0 with one addition, FilterChain::set_hold:
+# subframes redraw the frame without advancing feedback and history, so
+# phosphor persistence fades at the game's rate. See vendor/README.md.
+[patch.crates-io]
+librashader-runtime-vk = { path = "vendor/librashader-runtime-vk" }

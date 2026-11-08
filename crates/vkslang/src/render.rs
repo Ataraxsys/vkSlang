@@ -1863,6 +1863,9 @@ impl Runtime {
             let enable = if state.color_space == ColorSpace::Hdr10 { 1.0 } else { 0.0 };
             active.chain.parameters().set_parameter_value("VKSLANG_HDR_ENABLE", enable);
         }
+        // A subframe redraws the application's frame: feedback and history
+        // advance once per frame, so afterglow fades at the game's rate.
+        active.chain.set_hold(subframe.is_some());
         if let Err(e) = active.chain.frame(&input, &viewport, cmd, *frame_count, Some(&options)) {
             log_error!("filter chain frame failed, disabling: {e}");
             *failed = true;
