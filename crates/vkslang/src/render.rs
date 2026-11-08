@@ -171,6 +171,8 @@ pub struct Loaded {
     color_space: ColorSpace,
     /// The HDR conversion pass was appended (HDR on, SDR preset).
     hdr_pass: bool,
+    /// A pass reads CurrentSubFrame / TotalSubFrames, see [`ActiveChain`].
+    subframe_aware: bool,
     pool: vk::CommandPool,
     cmd: vk::CommandBuffer,
 }
@@ -375,6 +377,10 @@ unsafe fn load_chain(dev: &DeviceData, paths: &[PathBuf]) -> Result<Loaded, Stri
         log_info!("HDR on: the SDR preset's output is converted to HDR10");
     }
     let params = preset_params(&preset)?;
+    let subframe_aware = preset.passes.iter().any(|pass| {
+        std::fs::read_to_string(&pass.path)
+            .is_ok_and(|text| text.contains("CurrentSubFrame") || text.contains("TotalSubFrames"))
+    });
 
     let d = &dev.fns;
     let pool = d
@@ -410,7 +416,7 @@ unsafe fn load_chain(dev: &DeviceData, paths: &[PathBuf]) -> Result<Loaded, Stri
         FilterChain::load_from_preset_deferred(preset, vulkan, cmd, Some(&options)).map_err(|e| fail(e.to_string()))?;
     d.end_command_buffer(cmd).map_err(|e| fail(e.to_string()))?;
     log_info!("compiled {} in {:.2?}", describe(paths), started.elapsed());
-    Ok(Loaded { paths: paths.to_vec(), chain, params, color_space, hdr_pass, pool, cmd })
+    Ok(Loaded { paths: paths.to_vec(), chain, params, color_space, hdr_pass, subframe_aware, pool, cmd })
 }
 
 // ---------------------------------------------------------------- swapchain
@@ -877,6 +883,11 @@ struct ActiveChain {
     chain: FilterChain,
     color_space: ColorSpace,
     hdr_pass: bool,
+    /// Written for RetroArch's subframes (crt-beam-simulator): FrameCount
+    /// counts the game's frames and CurrentSubFrame the presentations within
+    /// one. Other presets see FrameCount advance per presentation, so those
+    /// that alternate fields on it interlace at the display's rate.
+    subframe_aware: bool,
     /// Metadata; `initial` is the preset's own value.
     params: Vec<Param>,
 }
@@ -1105,6 +1116,7 @@ impl Runtime {
             chain: loaded.chain,
             color_space: loaded.color_space,
             hdr_pass: loaded.hdr_pass,
+            subframe_aware: loaded.subframe_aware,
             params: loaded.params,
         });
         self.pending_init = Some((loaded.pool, loaded.cmd));
@@ -1998,7 +2010,10 @@ impl Runtime {
         // A subframe redraws the application's frame: feedback and history
         // advance once per frame, so afterglow fades at the game's rate.
         active.chain.set_hold(subframe.is_some());
-        if let Err(e) = active.chain.frame(&input, &viewport, cmd, *frame_count, Some(&options)) {
+        // Subframes of a subframe-aware preset share their frame's count.
+        let advance = subframe.is_none() || !active.subframe_aware;
+        let count = if advance { *frame_count } else { frame_count.saturating_sub(1) };
+        if let Err(e) = active.chain.frame(&input, &viewport, cmd, count, Some(&options)) {
             log_error!("filter chain frame failed, disabling: {e}");
             *failed = true;
         }
@@ -2186,7 +2201,9 @@ impl Runtime {
             }
             return Err(e);
         }
-        *frame_count += 1;
+        if advance {
+            *frame_count += 1;
+        }
 
         // The capture is read back once the frame has run, which costs one
         // wait but only on the frame the UI asked for.
