@@ -1523,8 +1523,6 @@ dependencies = [
 [[package]]
 name = "librashader-runtime-vk"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac1a81abb301124de7fbd68c517c8a384a1f9991ca685d38fc108591e9522bb7"
 dependencies = [
  "array-concat",
  "ash",
