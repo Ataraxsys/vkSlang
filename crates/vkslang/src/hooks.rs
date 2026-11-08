@@ -538,10 +538,12 @@ unsafe fn create_swapchain_locked(
     match images.map(|imgs| SwapchainState::new(dev, &plan, imgs)) {
         Some(Ok(state)) => {
             log_info!(
-                "processing swapchain {}x{} {:?}{}",
+                "processing swapchain {}x{} {:?} {:?} ({} images){}",
                 ci.image_extent.width,
                 ci.image_extent.height,
                 modified.image_format,
+                modified.present_mode,
+                modified.min_image_count,
                 if promoted { " (promoted to HDR10)" } else { "" }
             );
             rt.track_swapchain(swapchain, state);
