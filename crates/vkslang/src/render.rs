@@ -893,6 +893,8 @@ struct ActiveChain {
 }
 
 pub struct Runtime {
+    /// Device handle, keys this runtime's entry in the process-wide outputs.
+    device: u64,
     pool: vk::CommandPool,
     slots: Vec<FrameSlot>,
     next_slot: usize,
@@ -1012,6 +1014,7 @@ impl Runtime {
             (ctl.hdr, ctl.source_gen)
         };
         let mut rt = Runtime {
+            device: vk::Handle::as_raw(dev.handle),
             pool,
             slots: Vec::with_capacity(RING),
             next_slot: 0,
@@ -1275,7 +1278,7 @@ impl Runtime {
     }
 
     fn publish_outputs(&self) {
-        control().outputs =
+        let outputs: Vec<Output> =
             self.swapchains
                 .values()
                 .map(|s| Output {
@@ -1289,6 +1292,12 @@ impl Runtime {
                     promoted: s.promoted,
                 })
                 .collect();
+        let mut ctl = control();
+        if outputs.is_empty() {
+            ctl.outputs.remove(&self.device);
+        } else {
+            ctl.outputs.insert(self.device, outputs);
+        }
     }
 
     pub fn track_swapchain(&mut self, swapchain: vk::SwapchainKHR, state: SwapchainState) {
@@ -1350,7 +1359,7 @@ impl Runtime {
         }
         // Destroying the pool frees every command buffer allocated from it.
         dev.fns.destroy_command_pool(self.pool, None);
-        control().outputs.clear();
+        control().outputs.remove(&self.device);
     }
 
     /// Presents the same application frame `total - 1` more times, so

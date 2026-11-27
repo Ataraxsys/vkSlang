@@ -41,7 +41,9 @@ pub struct Control {
     pub error: Option<String>,
     pub params: Vec<Param>,
     pub preset_color_space: Option<ColorSpace>,
-    pub outputs: Vec<Output>,
+    /// Swapchains per device: some applications (PCSX2) create several
+    /// devices, and one going away must not hide the others'.
+    pub outputs: std::collections::BTreeMap<u64, Vec<Output>>,
     pub source_fps: f32,
     pub present_fps: f32,
     pub subframes_now: u32,
@@ -70,7 +72,7 @@ static CONTROL: LazyLock<Mutex<Control>> = LazyLock::new(|| {
         error: None,
         params: Vec::new(),
         preset_color_space: None,
-        outputs: Vec::new(),
+        outputs: Default::default(),
         source_fps: 0.0,
         present_fps: 0.0,
         subframes_now: 1,
@@ -94,7 +96,7 @@ impl Control {
             loading: self.loading,
             error: self.error.clone(),
             source: self.source.to_ipc(),
-            outputs: self.outputs.clone(),
+            outputs: self.outputs.values().flatten().cloned().collect(),
             preset_color_space: self.preset_color_space,
             hdr: self.hdr,
             source_fps: self.source_fps,
