@@ -306,14 +306,8 @@ impl App {
             chain: Vec::new(),
             param_filter: String::new(),
             lang: i18n::Prefs::load().lang,
-            framegen: i18n::Prefs::load().framegen,
-            // Enforce the remembered state: the file may have been changed
-            // or removed since.
-            framegen_error: if framegen::lsfg_installed() {
-                framegen::apply(i18n::Prefs::load().framegen).err()
-            } else {
-                None
-            },
+            framegen: framegen::is_on(),
+            framegen_error: None,
             tab: Tab::Image,
             image: image::ImageState::default(),
             source: None,
@@ -547,12 +541,12 @@ impl App {
                 let fg = ui
                     .checkbox(&mut self.framegen, "Framegen")
                     .on_hover_text(self.framegen_error.as_deref().unwrap_or(l.t(
-                        "Lossless Scaling (lsfg-vk) avant vkSlang, pour les jeux lancés ensuite. Mémorisé, indépendant des configs. Le multiplicateur se règle par jeu dans lsfg-vk-ui.",
-                        "Lossless Scaling (lsfg-vk) before vkSlang, for games started afterwards. Remembered, independent of configs. The multiplier is set per game in lsfg-vk-ui.",
+                        "Lossless Scaling (lsfg-vk) avant vkSlang, pour les jeux lancés ensuite. Permanent, interface ouverte ou non, indépendant des configs. Le multiplicateur se règle par jeu dans lsfg-vk-ui.",
+                        "Lossless Scaling (lsfg-vk) before vkSlang, for games started afterwards. Permanent, with or without the panel, independent of configs. The multiplier is set per game in lsfg-vk-ui.",
                     )));
                 if fg.changed() {
                     self.framegen_error = framegen::apply(self.framegen).err();
-                    i18n::Prefs { lang: self.lang, framegen: self.framegen }.save();
+                    self.framegen = framegen::is_on();
                 }
                 if self.framegen_error.is_some() {
                     ui.colored_label(egui::Color32::YELLOW, "⚠");
@@ -568,7 +562,7 @@ impl App {
                 ui.selectable_value(&mut lang, i18n::Lang::Fr, "FR");
                 if lang != self.lang {
                     self.lang = lang;
-                    i18n::Prefs { lang, framegen: self.framegen }.save();
+                    i18n::Prefs { lang }.save();
                 }
                 ui.separator();
                 if ui

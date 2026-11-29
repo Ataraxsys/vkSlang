@@ -38,6 +38,22 @@ fn vkslang_manifest() -> Option<PathBuf> {
         .find(|p| p.exists())
 }
 
+/// Current state, read from the settings file: the loader applies it to
+/// every launch, with or without the panel.
+pub fn is_on() -> bool {
+    std::fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| {
+            v["settings"]["layers"]
+                .as_array()?
+                .iter()
+                .find(|l| l["name"] == LSFG.0)
+                .map(|l| l["control"] == "on")
+        })
+        .unwrap_or(false)
+}
+
 pub fn lsfg_installed() -> bool {
     std::path::Path::new(LSFG.1).exists()
 }
