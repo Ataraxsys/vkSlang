@@ -184,16 +184,33 @@ pub unsafe extern "system" fn create_device(
 
     let queue = match graphics_family {
         Some(family) => {
-            let q = fns.get_device_queue(family, 0);
-            let r = set_loader_data(handle, q.as_raw() as usize as *mut c_void);
-            if r != vk::Result::SUCCESS {
-                log_warn!("vkSetDeviceLoaderData on the layer queue failed: {r}");
+            // Queues created with flags (protected...) are only reachable
+            // through vkGetDeviceQueue2; layers above may set them.
+            let flags = slice(ci.p_queue_create_infos, ci.queue_create_info_count)
+                .iter()
+                .find(|q| q.queue_family_index == family)
+                .map_or(vk::DeviceQueueCreateFlags::empty(), |q| q.flags);
+            log_debug!("layer queue: family {family}, flags {flags:?}");
+            let q = if flags.is_empty() {
+                fns.get_device_queue(family, 0)
+            } else {
+                fns.get_device_queue2(
+                    &vk::DeviceQueueInfo2::default().flags(flags).queue_family_index(family).queue_index(0),
+                )
+            };
+            if q == vk::Queue::null() {
+                log_warn!("no queue returned for family {family}, layer inactive on this device");
+            } else {
+                let r = set_loader_data(handle, q.as_raw() as usize as *mut c_void);
+                if r != vk::Result::SUCCESS {
+                    log_warn!("vkSetDeviceLoaderData on the layer queue failed: {r}");
+                }
             }
             q
         }
         None => vk::Queue::null(),
     };
-    let active = wanted && graphics_family.is_some();
+    let active = wanted && queue != vk::Queue::null();
     if wanted && !active {
         log_warn!("no graphics queue requested by the application, layer inactive on this device");
     }
