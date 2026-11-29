@@ -39,6 +39,9 @@ impl Lang {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Prefs {
     pub lang: Lang,
+    /// Frame generation toggle, independent of any game's configuration.
+    #[serde(default)]
+    pub framegen: bool,
 }
 
 fn path() -> PathBuf {
@@ -50,7 +53,7 @@ impl Prefs {
         std::fs::read_to_string(path())
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or(Prefs { lang: Lang::from_system() })
+            .unwrap_or(Prefs { lang: Lang::from_system(), framegen: false })
     }
 
     pub fn save(&self) {

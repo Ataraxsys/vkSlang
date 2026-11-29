@@ -56,7 +56,7 @@ pub unsafe extern "system" fn create_instance(
         .iter()
         .any(|&e| CStr::from_ptr(e) == colorspace_ext);
     // Always asked for, so HDR can be switched on later from the panel.
-    let add_colorspace = !already_enabled;
+    let add_colorspace = !already_enabled && crate::config::enabled_by_env();
 
     let mut extensions: Vec<*const c_char> = slice(ci.pp_enabled_extension_names, ci.enabled_extension_count).to_vec();
     let mut modified = *ci;

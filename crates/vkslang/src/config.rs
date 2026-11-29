@@ -394,6 +394,9 @@ impl Config {
 
     /// Whether the layer should do anything in this process.
     pub fn active_for_process(&self) -> bool {
+        if !enabled_by_env() {
+            return false;
+        }
         if self.process.is_empty() {
             return true;
         }
@@ -402,6 +405,13 @@ impl Config {
         let exe = exe_name();
         self.process.iter().any(|p| p.eq_ignore_ascii_case(&exe))
     }
+}
+
+/// `ENABLE_VKSLANG=1`, checked here too: a loader settings file that orders
+/// the layers (frame generation toggle of the panel) loads the layer in every
+/// process, whatever the manifest's enable_environment says.
+pub fn enabled_by_env() -> bool {
+    std::env::var("ENABLE_VKSLANG").is_ok_and(|v| v == "1")
 }
 
 /// Resolves a configured path, falling back to the same path under
